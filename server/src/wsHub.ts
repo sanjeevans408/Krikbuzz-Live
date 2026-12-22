@@ -29,8 +29,10 @@ export type WsOutboundMessage =
   | { type: 'commentary'; matchId: string; seq: number; commentary: string }
   | { type: 'chat'; matchId: string; message: unknown }
   | { type: 'leaderboard'; matchId: string; leaderboard: unknown }
-  | { type: 'innings_summary'; matchId: string; innings: number; highlights: string[] }
+  | { type: 'innings_summary'; matchId: string; cycle: number; innings: number; highlights: string[] }
   | { type: 'synced'; matchId: string; lastSeq: number }
+  | { type: 'replay_reset'; matchId: string }
+  | { type: 'innings_changed'; matchId: string }
   | { type: 'error'; error: string };
 
 interface ClientSession {
@@ -66,7 +68,7 @@ export function toBallEvent(row: BallRow): BallEventPayload {
 export class WsHub {
   private wss: WebSocketServer;
   private clientsByMatch = new Map<string, Set<ClientSession>>();
-  private subscribedChannels = new Set<string>();
+  private subscriptions = new Map<string, Promise<void>>();
 
   constructor(
     private db: DatabaseSync,
@@ -93,22 +95,27 @@ export class WsHub {
       const hasSince = sinceParam !== null && sinceParam !== '';
       const sinceSeq = hasSince ? Math.max(0, Number.parseInt(sinceParam, 10) || 0) : 0;
 
-      void this.handleConnection(ws, matchId, hasSince, sinceSeq);
+      void this.handleConnection(ws, matchId, hasSince, sinceSeq).catch(() => ws.close(1011, 'Match sync unavailable'));
     });
   }
 
-  private async ensureMatchSubscription(matchId: string): Promise<void> {
+  private ensureMatchSubscription(matchId: string): Promise<void> {
     const channel = `match:${matchId}`;
-    if (this.subscribedChannels.has(channel)) return;
-    this.subscribedChannels.add(channel);
-    await this.pubsub.subscribe(channel, (raw) => {
+    const existing = this.subscriptions.get(channel);
+    if (existing) return existing;
+    const ready = this.pubsub.subscribe(channel, (raw) => {
       try {
         const msg = JSON.parse(raw) as WsOutboundMessage;
         this.dispatchLocal(matchId, msg);
       } catch {
         // ignore malformed pubsub message
       }
+    }).catch(error => {
+      this.subscriptions.delete(channel);
+      throw error;
     });
+    this.subscriptions.set(channel, ready);
+    return ready;
   }
 
   private async handleConnection(
@@ -128,6 +135,14 @@ export class WsHub {
     }
 
     await this.ensureMatchSubscription(matchId);
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const latest = this.db.prepare('SELECT last_seq FROM matches WHERE id = ?').get(matchId) as { last_seq: number };
+    if (hasSince && sinceSeq > latest.last_seq) {
+      // The client retained a cursor from a previous database.
+      ws.send(JSON.stringify({ type: 'replay_reset', matchId }));
+      hasSince = false;
+      sinceSeq = 0;
+    }
 
     const session: ClientSession = {
       ws,
@@ -158,8 +173,8 @@ export class WsHub {
           .prepare('SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC')
           .all(matchId, sinceSeq) as unknown as BallRow[])
       : (this.db
-          .prepare('SELECT * FROM balls WHERE match_id = ? AND cycle = ? ORDER BY seq ASC')
-          .all(matchId, match.current_cycle) as unknown as BallRow[]);
+          .prepare('SELECT b.* FROM balls b JOIN matches m ON b.match_id = m.id AND b.cycle = m.current_cycle WHERE m.id = ? ORDER BY b.seq ASC')
+          .all(matchId) as unknown as BallRow[]);
 
     for (const row of missedRows) {
       if (ws.readyState !== WebSocket.OPEN) break;

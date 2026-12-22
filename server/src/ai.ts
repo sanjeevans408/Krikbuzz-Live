@@ -46,6 +46,7 @@ export function buildDeterministicCommentary(ball: {
 }): string {
   const overLabel = `${ball.over_num - 1}.${ball.ball_in_over}`;
   if (ball.wicket) {
+    if (ball.wicket_kind === 'run out') return `${overLabel} OUT! ${ball.batter} is run out.`;
     return `${overLabel} OUT! ${ball.bowler} gets ${ball.batter} (${ball.wicket_kind ?? 'out'}) — massive breakthrough!`;
   }
   if (ball.extra_type === 'wide') {
@@ -53,6 +54,10 @@ export function buildDeterministicCommentary(ball: {
   }
   if (ball.extra_type === 'noball') {
     return `${overLabel} No-ball from ${ball.bowler}! ${ball.batter} takes ${ball.runs_batter} off it.`;
+  }
+  if (ball.extra_type === 'bye' || ball.extra_type === 'legbye') {
+    const kind = ball.extra_type === 'bye' ? 'bye' : 'leg bye';
+    return `${overLabel} ${ball.runs_extras} ${kind}${ball.runs_extras === 1 ? '' : 's'} added to the total.`;
   }
   if (ball.runs_batter === 6) {
     return `${overLabel} SIX! ${ball.batter} launches ${ball.bowler} high over the ropes!`;
@@ -128,10 +133,13 @@ export async function moderateChatText(text: string): Promise<{ allowed: boolean
   return { allowed: true };
 }
 
-function answerDeterministically(scorecard: MatchScorecard, cycleBalls: BallRow[], question: string): string {
+function answerDeterministically(scorecard: MatchScorecard, cycleBalls: BallRow[], question: string): string | null {
   const q = question.toLowerCase().trim();
 
   if (cycleBalls.length === 0) {
+    if (/^(?:what(?:'s| is) (?:the )?)?(?:current )?score\??$/.test(q)) {
+      return `${scorecard.teamA} are 0/0 before the first delivery.`;
+    }
     return 'No balls have been bowled yet in this match cycle, so match statistics are not available yet.';
   }
 
@@ -163,26 +171,61 @@ function answerDeterministically(scorecard: MatchScorecard, cycleBalls: BallRow[
     'pitch report',
     'toss',
   ];
-  if (outOfScopeKeywords.some((kw) => q.includes(kw))) {
+  if (outOfScopeKeywords.some(kw => new RegExp(`\\b${kw}\\b`).test(q))) {
     return 'I cannot answer that because the stored match data only contains ball-by-ball deliveries, scores, batting, and bowling statistics for this match.';
   }
 
+  const namedTeams = [scorecard.teamA, scorecard.teamB].filter(team => q.includes(team.toLowerCase()));
+  const team = namedTeams.length === 1 ? namedTeams[0] : null;
+  const batters = allBatters.filter(b => !team || b.team === team);
+  const bowlers = allBowlers.filter(b => !team || b.team === team);
+  const batter = batters.find(b => q.includes(b.name.toLowerCase()));
+  const bowler = bowlers.find(b => q.includes(b.name.toLowerCase()));
+  const asksBowling = /wicket|bowl|conced|economy/.test(q);
+  if (bowler && (asksBowling || !batter)) {
+    return `${bowler.name} (${bowler.team}, Innings ${bowler.innings}) has bowled ${bowler.overs} overs, conceding ${bowler.runsConceded} runs and taking ${bowler.wickets} wicket${bowler.wickets === 1 ? '' : 's'} (Econ ${bowler.economy}).`;
+  }
+  if (batter && !asksBowling) {
+    return `${batter.name} (${batter.team}, Innings ${batter.innings}) has scored ${batter.runs} runs off ${batter.balls} balls (${batter.fours} fours, ${batter.sixes} sixes)${batter.out ? `, dismissed (${batter.dismissal})` : ', not out'}.`;
+  }
   if (q.includes('top scorer') || q.includes('highest run') || q.includes('most runs') || q.includes('leading run')) {
-    if (allBatters.length === 0) return 'No batting data is recorded yet.';
-    const sorted = [...allBatters].sort((a, b) => b.runs - a.runs || a.balls - b.balls);
+    if (batters.length === 0) return 'No batting data is recorded yet for that side.';
+    const sorted = [...batters].sort((a, b) => b.runs - a.runs || a.balls - b.balls);
     const top = sorted[0];
+    const leaders = sorted.filter(b => b.runs === top.runs);
+    if (leaders.length > 1) return `${leaders.map(b => b.name).join(' and ')} share the lead on ${top.runs} runs each.`;
     return `The top scorer so far is ${top.name} (${top.team}, Innings ${top.innings}) with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).`;
   }
 
-  if (q.includes('wicket') && (q.includes('most') || q.includes('top') || q.includes('leading') || q.includes('best bowler'))) {
-    if (allBowlers.length === 0) return 'No bowling data is recorded yet.';
-    const sorted = [...allBowlers].sort((a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded);
+  if (q.includes('best bowler') || (q.includes('wicket') && /most|top|leading/.test(q))) {
+    if (bowlers.length === 0) return 'No bowling data is recorded yet for that side.';
+    const sorted = [...bowlers].sort((a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded);
     const top = sorted[0];
+    if (top.wickets === 0) return 'No bowler has taken a wicket yet.';
+    const leaders = sorted.filter(b => b.wickets === top.wickets);
+    if (leaders.length > 1) return `${leaders.map(b => b.name).join(' and ')} are level on ${top.wickets} wicket${top.wickets === 1 ? '' : 's'} each.`;
     return `The leading wicket-taker is ${top.name} (${top.team}, Innings ${top.innings}) with ${top.wickets} wicket${top.wickets === 1 ? '' : 's'} for ${top.runsConceded} runs in ${top.overs} overs.`;
   }
 
-  if (q.includes('score') || q.includes('run rate') || q.includes('overs') || q.includes('status')) {
-    const parts = scorecard.innings.map(
+  const remaining = Math.max(0, scorecard.maxOvers * 6 - activeInn.legalBalls);
+  if (/target|runs?.*(?:need|required)|(?:need|required).*runs?|to win|required run rate/.test(q)) {
+    if (scorecard.target === null) return 'The chase target will be set when the first innings ends.';
+    const needed = Math.max(0, scorecard.target - activeInn.runs);
+    if (!needed) return `${activeInn.battingTeam} reached the target of ${scorecard.target}.`;
+    if (scorecard.status === 'completed') {
+      if (needed === 1) return 'The match was tied.';
+      return `${activeInn.bowlingTeam} won by ${needed - 1} runs.`;
+    }
+    const rate = remaining ? ` Required run rate: ${(needed * 6 / remaining).toFixed(2)}.` : '';
+    return `Target ${scorecard.target}. ${activeInn.battingTeam} need ${needed} runs from ${remaining} balls.${rate}`;
+  }
+  if (/balls?.*(left|remain)|(?:left|remaining).*balls?/.test(q)) {
+    return `${scorecard.status === 'completed' ? 0 : remaining} legal balls remain in the innings.`;
+  }
+  if (/\bscore\b|run rate|overs|status/.test(q)) {
+    const selected = scorecard.innings.filter(inn => !team || team === inn.battingTeam);
+    if (!selected.length) return `${team} have yet to bat.`;
+    const parts = selected.map(
       (inn) =>
         `Innings ${inn.innings} (${inn.battingTeam}): ${inn.runs}/${inn.wickets} in ${inn.overs} overs (RR ${inn.runRate})`,
     );
@@ -191,9 +234,9 @@ function answerDeterministically(scorecard: MatchScorecard, cycleBalls: BallRow[
   }
 
   if (q.includes('six') || q.includes('6s') || q.includes('four') || q.includes('4s') || q.includes('boundar')) {
-    const totalFours = allBatters.reduce((sum, b) => sum + b.fours, 0);
-    const totalSixes = allBatters.reduce((sum, b) => sum + b.sixes, 0);
-    return `There have been ${totalFours} fours and ${totalSixes} sixes hit in this match so far.`;
+    const totalFours = batters.reduce((sum, b) => sum + b.fours, 0);
+    const totalSixes = batters.reduce((sum, b) => sum + b.sixes, 0);
+    return `${team ?? 'Both teams combined'}: ${totalFours} fours and ${totalSixes} sixes so far.`;
   }
 
   if (q.includes('last ball') || q.includes('latest') || q.includes('recent')) {
@@ -201,23 +244,7 @@ function answerDeterministically(scorecard: MatchScorecard, cycleBalls: BallRow[
     return `Latest ball (${last.over_num - 1}.${last.ball_in_over}, Innings ${last.innings}): ${last.commentary ?? buildDeterministicCommentary(last)}`;
   }
 
-  // Check if question mentions a specific batter or bowler in the match
-  const matchedBatter = allBatters.find((b) => q.includes(b.name.toLowerCase()));
-  if (matchedBatter) {
-    return `${matchedBatter.name} (${matchedBatter.team}, Innings ${matchedBatter.innings}) has scored ${matchedBatter.runs} runs off ${matchedBatter.balls} balls (${matchedBatter.fours} fours, ${matchedBatter.sixes} sixes)${matchedBatter.out ? `, dismissed (${matchedBatter.dismissal})` : ', not out'}.`;
-  }
-
-  const matchedBowler = allBowlers.find((b) => q.includes(b.name.toLowerCase()));
-  if (matchedBowler) {
-    return `${matchedBowler.name} (${matchedBowler.team}, Innings ${matchedBowler.innings}) has bowled ${matchedBowler.overs} overs, conceding ${matchedBowler.runsConceded} runs and taking ${matchedBowler.wickets} wicket${matchedBowler.wickets === 1 ? '' : 's'} (Econ ${matchedBowler.economy}).`;
-  }
-
-  // If asking about a specific player/fact not present
-  if (q.includes('who is') || q.includes('how many') || q.includes('what is')) {
-    return `I can only answer from the stored match data. Currently ${activeInn.battingTeam} is ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs (RR ${activeInn.runRate}), and I do not have data matching that specific query.`;
-  }
-
-  return `${activeInn.battingTeam} is ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs (Run Rate ${activeInn.runRate}). Ask me about the score, top scorer, top bowler, boundaries, or a player in the match!`;
+  return null;
 }
 
 export async function answerMatchQuestion(
@@ -228,9 +255,9 @@ export async function answerMatchQuestion(
   const scorecard = computeMatchScorecard(match, cycleBalls);
   const deterministic = answerDeterministically(scorecard, cycleBalls, question);
 
-  if (!GEMINI_API_KEY || cycleBalls.length === 0) {
-    return deterministic;
-  }
+  if (deterministic !== null) return deterministic;
+  const unavailable = 'I cannot answer that from the stored match data.';
+  if (!GEMINI_API_KEY) return unavailable;
 
   const contextJson = JSON.stringify({
     title: scorecard.title,
@@ -271,14 +298,14 @@ MATCH DATA: ${contextJson}`,
     3500,
   );
 
-  if (!aiAnswer) return deterministic;
+  if (!aiAnswer) return unavailable;
 
   // Grounding check: ensure every multi-digit or standalone number in AI answer exists in contextJson
   const allowedNumbers = new Set(contextJson.match(/\d+(?:\.\d+)?/g) ?? []);
   const answerNumbers = aiAnswer.match(/\d+(?:\.\d+)?/g) ?? [];
   const hasInventedNumber = answerNumbers.some((n) => !allowedNumbers.has(n));
   if (hasInventedNumber) {
-    return deterministic;
+    return unavailable;
   }
 
   return aiAnswer;
@@ -328,7 +355,7 @@ export async function generateInningsSummary(
   if (!aiSummary) return highlights;
   const lines = aiSummary
     .split('\n')
-    .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+    .map(line => line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, ''))
     .filter(Boolean)
     .slice(0, 3);
   return lines.length === 3 ? lines : highlights;

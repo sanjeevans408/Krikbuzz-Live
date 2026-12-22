@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { requireAdmin, requireAuth } from '../auth.js';
 import { computeMatchScorecard } from '../cricket.js';
 import type { BallRow, MatchRow } from '../db.js';
-import type { MatchEngine } from '../simulator.js';
+import { deliveryError, type MatchEngine } from '../simulator.js';
 import { toBallEvent } from '../wsHub.js';
 
 export function createMatchesRouter(db: DatabaseSync, engine: MatchEngine): Router {
@@ -66,7 +66,10 @@ export function createMatchesRouter(db: DatabaseSync, engine: MatchEngine): Rout
         maxOvers: match.max_overs,
         lastSeq: match.last_seq,
       },
-      scorecard: computeMatchScorecard(match, cycleBalls),
+      scorecard: {
+        ...computeMatchScorecard(match, cycleBalls),
+        recentDeliveries: cycleBalls.filter(b => b.innings === match.current_innings).slice(-6).map(toBallEvent),
+      },
       summaries,
     });
   });
@@ -111,6 +114,17 @@ export function createMatchesRouter(db: DatabaseSync, engine: MatchEngine): Rout
       return;
     }
 
+    if (action !== 'step') {
+      res.status(400).json({ error: 'Unsupported simulator action' });
+      return;
+    }
+    if (req.body?.ball !== undefined) {
+      const error = deliveryError(req.body.ball);
+      if (error) {
+        res.status(400).json({ error });
+        return;
+      }
+    }
     const ball = await engine.emitNextBall(matchId, req.body?.ball);
     if (!ball) {
       res.status(409).json({ error: 'Match is not live' });

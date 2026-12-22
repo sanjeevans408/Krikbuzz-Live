@@ -58,6 +58,7 @@ export interface InningsScorecard {
 }
 
 export interface MatchScorecard {
+  recentDeliveries?: BallEvent[];
   matchId: string;
   title: string;
   teamA: string;
@@ -74,6 +75,7 @@ export interface MatchScorecard {
 
 export interface Prediction {
   id: string;
+  cycle: number;
   innings: number;
   over_num: number;
   bucket: '0-5' | '6-10' | '11+';

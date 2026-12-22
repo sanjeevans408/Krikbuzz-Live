@@ -9,6 +9,7 @@ import {
 } from '../src/cricket.js';
 import { answerMatchQuestion, moderateChatText } from '../src/ai.js';
 import type { BallRow, MatchRow } from '../src/db.js';
+import { nextStriker } from '../src/simulator.js';
 
 describe('Cricket scoring engine', () => {
   it('formats overs from legal balls only', () => {
@@ -121,6 +122,23 @@ describe('Cricket scoring engine', () => {
     assert.equal(inn.batters[0].runs, 10);
     assert.equal(inn.batters[0].balls, 2);
   });
+
+  it('rotates strike on completed runs and at over end, and replaces a dismissed batter', () => {
+    const lineup = ['Opener A', 'Opener B', 'Third batter'];
+    const first: BallRow = {
+      id: 1, match_id: 'demo', cycle: 1, seq: 1, innings: 1, over_num: 1,
+      ball_in_over: 1, legal_ball: 1, batter: lineup[0], bowler: 'Bowler',
+      runs_batter: 1, runs_extras: 0, extra_type: null, wicket: 0,
+      wicket_kind: null, commentary: '', created_at: '',
+    };
+    assert.equal(nextStriker(lineup, [first]), lineup[1]);
+    const wide = { ...first, batter: lineup[1], legal_ball: 0, runs_batter: 0, runs_extras: 1, extra_type: 'wide' };
+    assert.equal(nextStriker(lineup, [first, wide]), lineup[1]);
+    assert.equal(nextStriker(lineup, [first, { ...wide, extra_type: 'noball', runs_batter: 1 }]), lineup[0]);
+    assert.equal(nextStriker(lineup, [{ ...first, runs_batter: 0, ball_in_over: 6 }]), lineup[1]);
+    assert.equal(nextStriker(lineup, [{ ...first, ball_in_over: 6 }]), lineup[0]);
+    assert.equal(nextStriker(lineup, [first, { ...first, batter: lineup[1], runs_batter: 0, wicket: 1 }]), lineup[2]);
+  });
 });
 
 describe('AI grounding & moderation', () => {
@@ -170,6 +188,11 @@ describe('AI grounding & moderation', () => {
     const topScorer = await answerMatchQuestion(match, balls, 'Who is the top scorer?');
     assert.match(topScorer, /Virat Kohli/);
     assert.match(topScorer, /6 runs/);
+    const noWickets = await answerMatchQuestion(match, balls, 'Who has the most wickets?');
+    assert.match(noWickets, /no bowler has taken a wicket/i);
+    const tied = [...balls, { ...balls[0], seq: 2, batter: 'Rohit Sharma' }];
+    const tiedScorers = await answerMatchQuestion(match, tied, 'Who is the top scorer?');
+    assert.match(tiedScorers, /Virat Kohli and Rohit Sharma.*6 runs each/);
 
     const refused = await answerMatchQuestion(match, balls, 'What is the weather forecast tomorrow?');
     assert.match(refused, /cannot answer|only contains/i);

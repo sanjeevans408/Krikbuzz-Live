@@ -1,38 +1,45 @@
-const CACHE_NAME = 'krikbuzz-live-v1';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.json'];
+const CACHE_NAME = 'krikbuzz-live-v2';
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => undefined),
-  );
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const response = await fetch('/asset-manifest.json', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Cannot load offline asset manifest');
+    const entries = Object.values(await response.json());
+    const files = entries.flatMap(entry => [entry.file, ...(entry.css ?? []), ...(entry.assets ?? [])]);
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll([...new Set(['/index.html', '/manifest.json', ...files.map(file => '/' + file)])]);
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
-    ),
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith('krikbuzz-live-') && key !== CACHE_NAME).map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) {
     return;
   }
 
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html'))),
-  );
+  const navigation = event.request.mode === 'navigate';
+  const key = navigation ? '/index.html' : event.request;
+  event.respondWith((async () => {
+    let response;
+    try {
+      response = await fetch(event.request);
+    } catch {
+      return (await (await caches.open(CACHE_NAME)).match(key)) ?? Response.error();
+    }
+    if (response.ok) {
+      const copy = response.clone();
+      event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(key, copy)).catch(() => undefined));
+    }
+    return response;
+  })());
 });

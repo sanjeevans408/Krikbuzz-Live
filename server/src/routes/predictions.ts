@@ -19,7 +19,7 @@ export function createPredictionsRouter(db: DatabaseSync): Router {
       return;
     }
 
-    const { innings, over, bucket } = req.body ?? {};
+    const { innings, over, bucket, cycle } = req.body ?? {};
     const innNum = Number(innings);
     const overNum = Number(over);
 
@@ -36,6 +36,10 @@ export function createPredictionsRouter(db: DatabaseSync): Router {
       return;
     }
 
+    if (match.status !== 'live' || (cycle !== undefined && cycle !== match.current_cycle)) {
+      res.status(409).json({ error: 'That match is over. Refresh the score before predicting.' });
+      return;
+    }
     if (innNum < match.current_innings) {
       res.status(409).json({ error: 'Predictions for completed innings are locked' });
       return;
@@ -68,10 +72,18 @@ export function createPredictionsRouter(db: DatabaseSync): Router {
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    db.prepare(
+    const result = db.prepare(
       `INSERT INTO predictions (id, match_id, cycle, user_id, innings, over_num, bucket, settled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    ).run(id, match.id, match.current_cycle, userId, innNum, overNum, bucket, now);
+       SELECT ?, m.id, m.current_cycle, ?, ?, ?, ?, 0, ? FROM matches m
+       WHERE m.id = ? AND m.current_cycle = ? AND m.status = 'live' AND m.current_innings <= ?
+       AND NOT EXISTS (SELECT 1 FROM balls b WHERE b.match_id = m.id AND b.cycle = m.current_cycle
+                       AND b.innings = ? AND b.over_num = ?)
+       ON CONFLICT(match_id, cycle, user_id, innings, over_num) DO NOTHING`,
+    ).run(id, userId, innNum, overNum, bucket, now, match.id, match.current_cycle, innNum, innNum, overNum);
+    if (!result.changes) {
+      res.status(409).json({ error: 'That prediction is already locked.' });
+      return;
+    }
 
     const created = db.prepare('SELECT * FROM predictions WHERE id = ?').get(id) as unknown as PredictionRow;
     res.status(201).json({ prediction: created });

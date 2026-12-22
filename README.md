@@ -1,8 +1,25 @@
 # Krikbuzz Live
 
-Real-time mobile-first cricket match centre with AI commentary, over-by-over predictions, moderated fan chat, grounded match Q&A, PWA offline scorecard support, wicket notifications, and voice "Ask the match".
+Follow a simulated India–Australia cricket match ball by ball. The scoreboard shows the last six deliveries, current run rate, and innings progress. During a chase, it also shows how many runs the batting side needs and how many legal balls remain.
+
+## Screenshots
+
+In the desktop match centre, select **Boundaries** or **Wickets** to filter the commentary. The next-over prediction stays visible alongside the feed.
+
+![Desktop match centre showing India at 20/1 after 1.3 overs, ball-by-ball commentary, and the prediction for over three](docs/screenshots/desktop-match-centre.png)
+
+<details>
+<summary>Mobile scorecard</summary>
+
+On a phone, open **Feed → Scorecard** to see each batter’s runs and balls faced, plus each bowler’s overs, runs, wickets, and economy rate.
+
+![Mobile scorecard for the same innings, with batting and bowling figures above the Feed, Predict, Chat, and Ask AI navigation](docs/screenshots/mobile-scorecard.png)
+
+</details>
 
 ## Quick Start
+
+From the project root, use Node.js 24 and npm:
 
 ```bash
 npm install
@@ -11,13 +28,15 @@ npm run build
 npm start
 ```
 
-Open `http://localhost:3000`. The always-live `demo` match emits a ball every 2.5 seconds and loops continuously across innings and match cycles.
+Open [the local match centre](http://localhost:3000). By default, each side gets five overs and the simulator bowls every 2.5 seconds. A new match starts after the chase ends. You can follow the score and ask match questions without signing in. Sign in to predict the next over or join the moderated fan chat.
 
 ### Demo Accounts
+
 - **Fan:** `fan@krikbuzz.live` / `Fan@1234` (or sign up via UI / `POST /api/auth/signup`)
 - **Admin:** `admin@krikbuzz.live` / `Admin@1234` (unlocks admin simulation controls)
 
 ## Environment Variables
+
 - `PORT` (default `3000`)
 - `GEMINI_API_KEY` (optional — enables Gemini 2.5 Flash for async ball commentary, chat moderation, innings summaries, and grounded Q&A; deterministic grounded engine runs automatically when unset)
 - `REDIS_URL` (optional — enables Redis pub/sub for multi-instance WebSocket fan-out)
@@ -35,8 +54,9 @@ PORT=3002 REDIS_URL=redis://127.0.0.1:6379 DISABLE_SIMULATOR=true npm start
 ```
 
 ## Testing
+
 ```bash
-npm test       # Unit & HTTP/WS contract tests (13 tests)
+npm test           # Scoring, strike rotation, match Q&A, and HTTP/WebSocket contracts
 npm run test:load  # 50-client concurrent WS fan-out (<1s) + reconnect replay test
 ```
 

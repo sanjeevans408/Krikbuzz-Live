@@ -216,4 +216,80 @@ describe('Krikbuzz Live HTTP & WebSocket Contract', () => {
     assert.equal(askWeather.status, 200);
     assert.match(askWeather.body.answer, /cannot answer|only contains/i);
   });
+
+  function createFixture(id: string, overs: number) {
+    appInstance.db.prepare(`INSERT INTO matches
+      (id, title, team_a, team_b, max_overs, created_at) VALUES (?, 'Fixture', 'India', 'Australia', ?, '')`).run(id, overs);
+  }
+
+  it('commits the innings boundary before simultaneous deliveries or picks can see it', async () => {
+    const id = 'one-over';
+    createFixture(id, 1);
+    const emit = (runsBatter: number) => appInstance.engine.emitNextBall(id, { runsBatter });
+    for (let i = 0; i < 5; i++) await emit(1);
+    const [last, first] = await Promise.all([emit(4), emit(2)]);
+    assert.deepEqual([last?.innings, last?.ball_in_over, first?.innings, first?.ball_in_over], [1, 6, 2, 1]);
+    const { body } = await api('/api/matches/' + id);
+    assert.equal(body.scorecard.target, 10);
+    assert.deepEqual(body.scorecard.innings.map((inn: { runs: number }) => inn.runs), [9, 2]);
+    assert.deepEqual(body.scorecard.recentDeliveries.map((b: { seq: number }) => b.seq), [7]);
+    const ask = (question: string) => api('/api/matches/' + id + '/ask', { method: 'POST', body: JSON.stringify({ question }) });
+    assert.match((await ask('How many runs are needed to win?')).body.answer, /8 runs from 5 balls.*9\.60/);
+    assert.match((await ask('How many runs has Rohit Sharma scored?')).body.answer, /Rohit Sharma.*3 runs off 3 balls/);
+    assert.match((await ask('How many overs has Mitchell Starc bowled?')).body.answer, /Mitchell Starc.*1\.0 overs/);
+    await emit(6);
+    await emit(2);
+    assert.equal(await emit(1), null);
+    assert.match((await ask('What is the target?')).body.answer, /reached the target of 10/);
+  });
+
+  it('rejects inconsistent deliveries without advancing the score and counts a wide once', async () => {
+    createFixture('extras', 2);
+    const simulate = (payload: unknown) => api('/api/matches/extras/simulate', {
+      method: 'POST', headers: { Authorization: `Bearer ${adminToken}` }, body: JSON.stringify(payload),
+    });
+    for (const ball of [{ runsBatter: -1 }, { runsExtras: 1 }, { extraType: 'wide', runsBatter: 1 }, { wicket: 'yes' }]) {
+      assert.equal((await simulate({ ball })).status, 400);
+    }
+    assert.equal((await simulate({ action: 'unknown' })).status, 400);
+    const wide = await simulate({ ball: { extraType: 'wide' } });
+    assert.equal(wide.body.ball.seq, 1);
+    assert.equal(wide.body.ball.runsExtras, 1);
+    assert.equal(wide.body.ball.legalBall, false);
+  });
+
+  it('settles a shortened over, voids unplayed overs and rejects stale or completed match picks', async () => {
+    const id = 'short-chase';
+    createFixture(id, 2);
+    for (let i = 0; i < 12; i++) await appInstance.engine.emitNextBall(id, { runsBatter: 0 });
+    const pick = (over: number, cycle: number) => api('/api/matches/' + id + '/predictions', {
+      method: 'POST', headers: { Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ cycle, innings: 2, over, bucket: '0-5' }),
+    });
+    assert.equal((await pick(1, 2)).status, 409);
+    assert.equal((await pick(1, 1)).status, 201);
+    assert.equal((await pick(2, 1)).status, 201);
+    await appInstance.engine.emitNextBall(id, { extraType: 'wide' });
+    assert.equal((await pick(2, 1)).status, 409);
+    const { body } = await api('/api/matches/' + id + '/predictions', { headers: { Authorization: `Bearer ${fanToken}` } });
+    assert.deepEqual(body.predictions.map((p: { settled: number; points: number | null; actual_runs: number | null }) =>
+      [p.settled, p.points, p.actual_runs]), [[1, null, null], [1, 10, 1]]);
+  });
+
+  it('ends an all-out innings at ten wickets and reports a tied chase', async () => {
+    const id = 'all-out';
+    createFixture(id, 5);
+    for (let innings = 1; innings <= 2; innings++) {
+      for (let n = 0; n < 10; n++) {
+        const ball = await appInstance.engine.emitNextBall(id, { wicket: true, wicketKind: 'bowled' });
+        assert.equal(ball?.innings, innings);
+      }
+    }
+    const { body } = await api('/api/matches/' + id);
+    assert.equal(body.scorecard.status, 'completed');
+    assert.equal(body.scorecard.nextPredictableOver, null);
+    assert.deepEqual(body.scorecard.innings.map((inn: { wickets: number }) => inn.wickets), [10, 10]);
+    const reply = await api('/api/matches/' + id + '/ask', { method: 'POST', body: JSON.stringify({ question: 'How many runs to win?' }) });
+    assert.match(reply.body.answer, /tied/);
+  });
 });

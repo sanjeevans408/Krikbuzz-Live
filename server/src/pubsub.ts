@@ -56,8 +56,8 @@ class RedisPubSub implements PubSubAdapter {
     let set = this.handlers.get(channel);
     if (!set) {
       set = new Set();
-      this.handlers.set(channel, set);
       await this.sub.subscribe(channel);
+      this.handlers.set(channel, set);
     }
     set.add(handler);
   }
