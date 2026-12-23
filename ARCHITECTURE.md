@@ -1,63 +1,60 @@
 # Krikbuzz Live Architecture
 
+SQLite holds the match history. The React client reads the scorecard over HTTP and follows individual deliveries over WebSocket. One Node.js process normally serves the built client, runs the demo match, and handles both connections.
+
 ## Component diagram
 
 ```mermaid
 flowchart LR
-  Fan[Fan browser / mobile]
-  Client[React + Vite client]
-  API[Express REST API]
-  Hub[WebSocket hub]
-  Engine[Demo match simulator]
-  DB[(SQLite: users, matches, balls, predictions, chat)]
-  Bus{Pub/Sub adapter}
-  Redis[(Redis, optional)]
-  Gemini[Gemini API, optional]
+  Client["React client"]
+  subgraph Server["Node.js server"]
+    API["Express REST API"]
+    Engine["Match simulator"]
+    Hub["WebSocket hub"]
+  end
+  DB[("SQLite")]
+  Bus["Per-match Pub/Sub<br/>In-memory or Redis"]
+  AI["Gemini (optional)"]
 
-  Fan --> Client
   Client -->|HTTP /api| API
-  Client -->|WS /ws| Hub
-  API --> DB
-  Engine -->|persist delivery and settle picks| DB
-  Engine -->|ball, score, summary events| Hub
-  Hub <-->|single process: in-memory events| Bus
-  Bus <-->|multiple processes| Redis
-  Engine -.->|commentary and innings summary| Gemini
-  API -.->|moderation and match Q&A| Gemini
+  API -->|admin simulation controls| Engine
+  API -->|read state and save fan actions| DB
+  Engine -->|commit delivery and settle picks| DB
+  Engine -->|ball and match events| Hub
+  API -->|accepted chat message| Hub
+  Hub -->|publish| Bus
+  Bus -->|deliver to subscribed hubs| Hub
+  Hub -->|read missed balls| DB
+  Hub -->|live events and replay via /ws| Client
+  Engine -.->|commentary and summaries| AI
+  API -.->|moderation and match questions| AI
 ```
-
-The Node.js process serves the built client, REST API, and WebSocket endpoint. The client uses REST to load match and social state, then listens on `/ws` for live events. The `demo` match is seeded at startup and the simulator records each delivery before broadcasting it.
 
 ## Data model
 
-| Table | Purpose and important constraints |
-| --- | --- |
-| `users` | User identity, password hash, and `fan`/`admin` role; email is unique. |
-| `matches` | Match metadata and live cursor (`current_innings`, `current_cycle`, `last_seq`, and `max_overs`); `demo` is the looping match. |
-| `balls` | Persistent delivery ledger with cycle, innings, over, score, commentary, and globally increasing sequence per match; `(match_id, seq)` is unique. |
-| `predictions` | One run-range pick per user, match, cycle, innings, and over; stores settlement result and points. |
-| `chat_messages` | Persisted fan messages and author display data, ordered by creation time. |
-| `innings_summaries` | One generated or deterministic summary per match cycle and innings. |
+The `demo` match keeps the same `matches.id` when a new game starts. Its `current_cycle` advances, innings numbering starts again at 1, and `last_seq` continues increasing. A reconnecting fan can therefore use one cursor even across a game boundary.
 
-Indexes support ball replay by match/sequence, scorecard reads by cycle/innings/over, prediction settlement, and recent chat retrieval. References between tables are represented by IDs but are not enforced as SQLite foreign-key constraints.
+| Table | What one row represents | Keys and relationships |
+| --- | --- | --- |
+| `users` | A fan or admin account with a display name and password hash. | `id` identifies the author of predictions and chat messages. Email is unique. |
+| `matches` | A fixture, its teams, status, over limit, current cycle, innings, and last delivery sequence. | `id` identifies the match across all its cycles. |
+| `balls` | One delivery, including batter, bowler, batter runs, extras, wicket, and commentary. | `(match_id, seq)` is unique. Every delivery gets a sequence number. Only legal balls advance the over. |
+| `predictions` | One fan's run-range pick for an over, with its settlement status, actual runs, and points. | Unique on `(match_id, cycle, user_id, innings, over_num)`. The first delivery of the over locks picks. |
+| `chat_messages` | An accepted message with its author's display name and timestamp. | `match_id` and `user_id` link match and author. Chat history spans cycles. |
+| `innings_summaries` | A JSON list of highlights for a finished innings. | Unique on `(match_id, cycle, innings)`. |
 
-## Live delivery and reconnect
+The schema declares primary and unique keys. Application code manages the relationships between tables. The scorecard is calculated from the current cycle's deliveries. The leaderboard joins predictions to users and totals points across all cycles of the match. [SQLite schema](server/src/db.ts) · [Scorecard calculation](server/src/cricket.ts) · [Leaderboard query](server/src/simulator.ts)
 
-1. The simulator calculates and commits a delivery, updates the match sequence, and settles any completed-over predictions in a SQLite write transaction.
-2. The WebSocket hub publishes the ball event to local clients and, when configured, through Redis Pub/Sub to peer instances.
-3. On reconnect, a client supplies its last received `seq`. The hub registers it in a syncing state, queries later persisted balls in ascending order, buffers concurrent live events, then flushes only events newer than the last replayed sequence.
-4. If a stored cursor is ahead of the match cursor, the hub sends `replay_reset` so the client can rebuild state.
+## From delivery to reconnect
 
-Without a cursor, the initial WebSocket snapshot is limited to the current match cycle. REST scorecard responses provide the current aggregate state.
+1. On a timer tick or an admin step, the simulator records the ball and advances the match cursor in one SQLite transaction. At an over or innings boundary, that transaction also settles eligible picks and advances the innings or cycle when due.
+2. After commit, the hub publishes the ball on `match:<id>`. Each subscribed hub sends it to its local fans. The ball carries immediate commentary. Optional Gemini commentary can update the same row later and reach clients in a separate event keyed by `seq`.
+3. A new socket at `/ws?matchId=demo` receives the current cycle's balls. A reconnect with `since=<seq>` receives all later balls in order. If the cursor exceeds the stored `last_seq`, the hub sends `replay_reset` and sends the current cycle.
+4. The hub buffers live balls during replay, discards sequences already sent, then sends `synced`. The client refreshes the scorecard, recent chat, leaderboard, and signed-in fan's predictions over REST. Only deliveries have cursor-based replay. [WebSocket hub](server/src/wsHub.ts) · [Client reconnect handling](client/src/App.tsx)
 
-## AI boundary
+## Trade-offs
 
-Gemini is optional and configured with environment variables, never source-controlled credentials. Commentary and innings summaries use stored delivery/scorecard facts; Q&A receives stored match context. When Gemini is not configured or returns no usable result, deterministic commentary and answers remain available, while local pattern checks provide baseline chat moderation.
-
-## Trade-offs and scaling
-
-- **SQLite keeps the demo self-contained.** It is durable on a persistent disk and simple for a single Node process, but writes serialize and a local SQLite file is not a shared database across separate hosts.
-- **Redis Pub/Sub distributes transient events, not state.** It can fan out WebSocket messages across processes, but it does not replicate SQLite contents or retain messages for disconnected clients. Multi-instance deployments need a shared persistent database (for example, PostgreSQL) in addition to Redis; run the simulator on only one instance.
-- **Replay comes from persisted balls.** This recovers missed deliveries after reconnect, but chat and leaderboard updates are refreshed from REST and are not part of the ball sequence.
-- **One process has practical connection limits.** At very high fan counts, socket memory, file descriptors, and serialization CPU become bottlenecks. Scale WebSocket edge processes behind a load balancer, use shared persistence and Redis, and partition pub/sub channels by match when necessary.
-- **External AI is best-effort.** Requests have short timeouts so the live match does not depend on the model. Deterministic/local fallbacks favor availability over richer generated output.
+- **SQLite and derived scores.** One file on persistent disk keeps setup simple and lets replay and scoring use the same delivery history. Writes serialize, and each scorecard read processes the current cycle's balls again.
+- **One process by default.** In-memory Pub/Sub needs no separate service. Fan-out work and open sockets grow with the audience. With `REDIS_URL`, multiple hubs can subscribe to the same match channel. Redis carries transient events. Replicas on separate hosts also need shared persistence for reads and replay, and only one process should run the demo timer. Set `DISABLE_SIMULATOR=true` on replicas.
+- **Commit before broadcast.** A process can stop between saving a ball and publishing it. The committed sequence lets the next connection recover that ball. A long disconnect increases the number of rows the hub loads and sends on reconnect.
+- **Optional AI.** Publishing the delivery first keeps model latency off the live scoring path. Chat moderation and match questions can wait for a model response. Timeouts, local moderation rules, and deterministic text keep those features usable when Gemini is unavailable. [AI implementation](server/src/ai.ts)
