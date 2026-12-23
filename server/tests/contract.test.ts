@@ -292,4 +292,29 @@ describe('Krikbuzz Live HTTP & WebSocket Contract', () => {
     const reply = await api('/api/matches/' + id + '/ask', { method: 'POST', body: JSON.stringify({ question: 'How many runs to win?' }) });
     assert.match(reply.body.answer, /tied/);
   });
+
+  it('keeps simulator deliveries flowing while WebSocket broadcasts are slow', async () => {
+    const countBefore = (
+      appInstance.db.prepare('SELECT COUNT(*) AS count FROM balls WHERE match_id = ?').get('demo') as { count: number }
+    ).count;
+    const broadcast = appInstance.wsHub.broadcast.bind(appInstance.wsHub);
+    appInstance.wsHub.broadcast = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await broadcast(...args);
+    };
+
+    try {
+      appInstance.engine.startDemoLoop(10);
+      await new Promise((resolve) => setTimeout(resolve, 45));
+    } finally {
+      appInstance.engine.stopDemoLoop();
+      appInstance.wsHub.broadcast = broadcast;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const countAfter = (
+      appInstance.db.prepare('SELECT COUNT(*) AS count FROM balls WHERE match_id = ?').get('demo') as { count: number }
+    ).count;
+    assert.ok(countAfter - countBefore >= 3, 'slow broadcasts must not suppress simulator ticks');
+  });
 });

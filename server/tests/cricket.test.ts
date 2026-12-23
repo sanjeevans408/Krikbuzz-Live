@@ -9,9 +9,15 @@ import {
 } from '../src/cricket.js';
 import { answerMatchQuestion, moderateChatText } from '../src/ai.js';
 import type { BallRow, MatchRow } from '../src/db.js';
-import { nextStriker } from '../src/simulator.js';
+import { nextStriker, normalizeDemoBallInterval } from '../src/simulator.js';
 
 describe('Cricket scoring engine', () => {
+  it('caps the demo simulator interval at three seconds', () => {
+    assert.equal(normalizeDemoBallInterval(2500), 2500);
+    assert.equal(normalizeDemoBallInterval(5000), 3000);
+    assert.equal(normalizeDemoBallInterval(0), 2500);
+  });
+
   it('formats overs from legal balls only', () => {
     assert.equal(formatOvers(0), '0.0');
     assert.equal(formatOvers(1), '0.1');

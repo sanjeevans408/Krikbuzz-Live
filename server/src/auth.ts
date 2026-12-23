@@ -3,7 +3,23 @@ import type { Request, Response, NextFunction } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { UserRow } from './db.js';
 
-const JWT_SECRET = process.env.JWT_SECRET ?? 'krikbuzz-live-dev-secret-change-in-prod';
+const DEVELOPMENT_JWT_SECRET = 'krikbuzz-live-dev-secret-change-in-prod';
+const configuredJwtSecret = process.env.JWT_SECRET?.trim();
+const isProduction = process.env.NODE_ENV === 'production';
+
+if (
+  isProduction &&
+  (
+    !configuredJwtSecret ||
+    configuredJwtSecret.length < 32 ||
+    configuredJwtSecret === DEVELOPMENT_JWT_SECRET ||
+    configuredJwtSecret.toLowerCase().startsWith('replace-with')
+  )
+) {
+  throw new Error('Set JWT_SECRET to at least 32 non-default characters in production');
+}
+
+const JWT_SECRET = configuredJwtSecret || DEVELOPMENT_JWT_SECRET;
 
 export interface AuthUser {
   id: string;
@@ -142,7 +158,28 @@ export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction
 
 export function seedUsers(db: DatabaseSync): void {
   const adminEmail = process.env.ADMIN_EMAIL ?? 'admin@krikbuzz.live';
-  const adminPassword = process.env.ADMIN_PASSWORD ?? 'Admin@1234';
+  const configuredAdminPassword = process.env.ADMIN_PASSWORD;
+  if (
+    isProduction &&
+    (
+      !configuredAdminPassword ||
+      configuredAdminPassword.length < 12 ||
+      configuredAdminPassword === 'Admin@1234' ||
+      configuredAdminPassword.toLowerCase().startsWith('replace-with')
+    )
+  ) {
+    throw new Error('Set ADMIN_PASSWORD to at least 12 non-default characters in production');
+  }
+
+  const adminPassword = configuredAdminPassword ?? 'Admin@1234';
+  const existingSeedAdmin = db
+    .prepare('SELECT id, password_hash FROM users WHERE email = ?')
+    .get('admin@krikbuzz.live') as Pick<UserRow, 'id' | 'password_hash'> | undefined;
+  if (isProduction && existingSeedAdmin && verifyPassword('Admin@1234', existingSeedAdmin.password_hash)) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .run(hashPassword(adminPassword), existingSeedAdmin.id);
+  }
+
   const existingAdmin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail);
   if (!existingAdmin) {
     db.prepare(

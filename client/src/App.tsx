@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ballChipClass, ballLabel, MatchBoard } from './MatchBoard';
+import { apiUrl, webSocketUrl } from './api';
 import type {
   BallEvent,
   ChatMessage,
@@ -108,7 +109,7 @@ export default function App() {
   const refreshMatchState = useCallback(async () => {
     const id = ++refreshId.current;
     try {
-      const matchRes = await fetch('/api/matches/demo');
+      const matchRes = await fetch(apiUrl('/api/matches/demo'));
       if (!matchRes.ok) throw new Error('Failed to load match');
       const matchData = (await matchRes.json()) as {
         scorecard: MatchScorecard;
@@ -130,12 +131,12 @@ export default function App() {
   const refreshSocial = useCallback(() => {
     const leaderboardId = ++leaderboardRevision.current;
     const chatId = ++chatRevision.current;
-    void fetch('/api/matches/demo/leaderboard').then(async res => {
+    void fetch(apiUrl('/api/matches/demo/leaderboard')).then(async res => {
       if (!res.ok) return;
       const { leaderboard } = await res.json();
       if (leaderboardId === leaderboardRevision.current) setLeaderboard(leaderboard);
     }).catch(() => undefined);
-    void fetch('/api/matches/demo/chat').then(async res => {
+    void fetch(apiUrl('/api/matches/demo/chat')).then(async res => {
       if (!res.ok) return;
       const { messages } = await res.json() as { messages: ChatMessage[] };
       if (chatId !== chatRevision.current) return;
@@ -153,7 +154,7 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch('/api/matches/demo/predictions', {
+      const res = await fetch(apiUrl('/api/matches/demo/predictions'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -200,9 +201,11 @@ export default function App() {
 
     const connect = () => {
       if (unmounted) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const since = lastSeqRef.current;
-      const wsUrl = `${proto}//${window.location.host}/ws?matchId=demo${since > 0 ? `&since=${since}` : ''}`;
+      const wsUrl = webSocketUrl('/ws', {
+        matchId: 'demo',
+        ...(since > 0 ? { since: String(since) } : {}),
+      });
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
       let synced = false;
@@ -302,7 +305,7 @@ export default function App() {
         : { email: authEmail, password: authPassword, name: authName };
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -339,7 +342,7 @@ export default function App() {
     setPredMessage(null);
     const { innings, over } = scorecard.nextPredictableOver;
     try {
-      const res = await fetch('/api/matches/demo/predictions', {
+      const res = await fetch(apiUrl('/api/matches/demo/predictions'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ cycle: scorecard.currentCycle, innings, over, bucket }),
@@ -367,7 +370,7 @@ export default function App() {
     if (!chatInput.trim()) return;
     setChatError(null);
     try {
-      const res = await fetch('/api/matches/demo/chat', {
+      const res = await fetch(apiUrl('/api/matches/demo/chat'), {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ text: chatInput }),
@@ -388,7 +391,7 @@ export default function App() {
     setAskLoading(true);
     setAskAnswer(null);
     try {
-      const res = await fetch('/api/matches/demo/ask', {
+      const res = await fetch(apiUrl('/api/matches/demo/ask'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: questionText }),
@@ -450,7 +453,7 @@ export default function App() {
     if (!token) return;
     setSimError(null);
     try {
-      const response = await fetch('/api/matches/demo/simulate', {
+      const response = await fetch(apiUrl('/api/matches/demo/simulate'), {
         method: 'POST', headers: authHeaders, body: JSON.stringify(payload),
       });
       if (!response.ok) setSimError((await response.json()).error ?? 'The simulator rejected this delivery.');

@@ -176,7 +176,6 @@ function pickRandomOutcome(): Required<
 
 export class MatchEngine {
   private timer: NodeJS.Timeout | null = null;
-  private running = false;
 
   constructor(
     private db: DatabaseSync,
@@ -186,13 +185,9 @@ export class MatchEngine {
   startDemoLoop(intervalMs = Number.parseInt(process.env.DEMO_BALL_INTERVAL_MS ?? '2500', 10) || 2500): void {
     if (this.timer) return;
     const tick = () => {
-      if (this.running) return;
-      this.running = true;
-      void this.emitNextBall('demo').catch(error => console.error('Demo delivery failed', error)).finally(() => {
-        this.running = false;
-      });
+      void this.emitNextBall('demo').catch(error => console.error('Demo delivery failed', error));
     };
-    this.timer = setInterval(tick, intervalMs > 0 && intervalMs <= 2147483647 ? intervalMs : 2500);
+    this.timer = setInterval(tick, normalizeDemoBallInterval(intervalMs));
     // Emit an initial ball quickly if demo has no balls yet
     const count = (
       this.db.prepare('SELECT COUNT(*) AS cnt FROM balls WHERE match_id = ?').get('demo') as { cnt: number }
@@ -380,6 +375,7 @@ export class MatchEngine {
         this.db.prepare("UPDATE matches SET status = 'completed' WHERE id = ?").run(matchId);
       }
     }
+
     return { insertedBall, match, predictionsChanged, summaryBalls: inningsEnded ? [...innBalls, insertedBall] : null };
   }
 
@@ -413,7 +409,10 @@ export class MatchEngine {
       const { points, actualBucket } = scorePrediction(pred.bucket as PredictionBucket, overStats.totalRuns);
       updateStmt.run(points, overStats.totalRuns, actualBucket, pred.id);
     }
-
     return true;
   }
+}
+
+export function normalizeDemoBallInterval(intervalMs: number): number {
+  return Number.isFinite(intervalMs) && intervalMs > 0 ? Math.min(intervalMs, 3000) : 2500;
 }
