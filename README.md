@@ -22,8 +22,7 @@ On a phone, open **Feed → Scorecard** to see each batter’s runs and balls fa
 From the project root, use Node.js 24 and npm:
 
 ```bash
-npm install
-npm --prefix client install
+npm ci
 npm run build
 npm start
 ```
@@ -34,6 +33,21 @@ Open [the local match centre](http://localhost:3000). By default, each side gets
 
 - **Fan:** `fan@krikbuzz.live` / `Fan@1234` (or sign up via UI / `POST /api/auth/signup`)
 - **Admin:** `admin@krikbuzz.live` / `Admin@1234` (unlocks admin simulation controls)
+
+## Deploy on Render
+
+Use one Node.js Web Service for the React app, Express API, and live WebSocket feed. Run these commands from the repository root.
+
+| Render setting | Value |
+| --- | --- |
+| Root Directory | Leave blank |
+| Build Command | `npm ci --include=dev && npm run build` |
+| Start Command | `npm start` |
+| Health Check Path | `/api/health` |
+
+The build installs both packages, including TypeScript and Vite. The backend serves the built site at `/`, the API at `/api`, and WebSocket updates at `/ws` on Render's assigned port.
+
+To keep SQLite data across deploys and restarts, attach a persistent disk at `/var/data` and set `DB_PATH=/var/data/krikbuzz.db`. [Render persistent disk documentation](https://render.com/docs/disks)
 
 ## Environment Variables
 

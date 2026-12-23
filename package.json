@@ -3,11 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "description": "Krikbuzz Live: a real-time cricket match centre with AI",
+  "workspaces": ["client"],
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev:server": "tsx watch server/src/index.ts",
-    "dev:client": "npm --prefix client run dev",
+    "dev:client": "npm run dev --workspace client",
     "build:server": "tsc -p tsconfig.json",
-    "build:client": "npm --prefix client run build",
+    "build:client": "npm run build --workspace client",
     "build": "npm run build:server && npm run build:client",
     "start": "node dist/server/src/index.js",
     "test": "node --test --import tsx server/tests/cricket.test.ts server/tests/contract.test.ts",
